@@ -19,3 +19,6 @@ DerivedData
 
 #CocoaPods
 Pods
+
+# script/build-arm64.sh output
+/build/

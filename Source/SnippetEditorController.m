@@ -77,6 +77,19 @@ NSUInteger numberOfLowerIndexes(NSIndexSet *indexes, NSUInteger currentIndex, NS
 
 #pragma mark -
 
+/* Snippet text defaults to black, which can't be read in dark mode */
+static void useSystemTextColor(NSView *view)
+{
+	if ([view isKindOfClass:[NSTextView class]]) {
+		[(NSTextView *)view setTextColor:[NSColor textColor]];
+		[(NSTextView *)view setInsertionPointColor:[NSColor textColor]];
+		return;
+	}
+	for (NSView *subview in [view subviews]) {
+		useSystemTextColor(subview);
+	}
+}
+
 @implementation SnippetEditorController
 
 @synthesize snippetsController;
@@ -166,6 +179,17 @@ NSUInteger numberOfLowerIndexes(NSIndexSet *indexes, NSUInteger currentIndex, NS
 - (void)windowDidLoad
 {
 	[super windowDidLoad];
+	[self.window setToolbarStyle:NSWindowToolbarStyleExpanded];
+	useSystemTextColor([self.window contentView]);
+	
+	/* The nib has an unused, empty table that covers the folder list */
+	NSScrollView *folderScrollView = [folderOutlineView enclosingScrollView];
+	for (NSView *view in [[folderScrollView superview] subviews]) {
+		if (view != folderScrollView && [view isKindOfClass:[NSScrollView class]]) {
+			[view setHidden:YES];
+		}
+	}
+	
 	[self.window setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces];
 }
 

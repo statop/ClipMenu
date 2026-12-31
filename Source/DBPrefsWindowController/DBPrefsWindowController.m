@@ -85,6 +85,7 @@ static DBPrefsWindowController *_sharedPrefWindowController = nil;
 	[contentSubview setAutoresizingMask:(NSViewMinYMargin | NSViewWidthSizable)];
 	[[[self window] contentView] addSubview:contentSubview];
 	[[self window] setShowsToolbarButton:NO];
+	[[self window] setToolbarStyle:NSWindowToolbarStylePreference];
 }
 
 

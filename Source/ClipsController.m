@@ -31,6 +31,8 @@ static ClipsController *sharedInstance = nil;
 - (void)_startPasteboardObservingTimer;
 - (void)_autosave;
 - (void)_fireSaveClips;
+- (void)_saveAfterRemoval;
+- (void)_scheduleSaveAfterRemoval;
 
 - (NSString *)_saveFilePath;
 
@@ -293,7 +295,9 @@ static ClipsController *sharedInstance = nil;
 
 	NSString *path = [CMUtilities applicationSupportFolder];
 	if ([CMUtilities prepareSaveToPath:path]) {
-		result = [NSKeyedArchiver archiveRootObject:self.sortedClips toFile:[self _saveFilePath]];
+		@synchronized (self) {	// autosave runs on its own thread
+			result = [NSKeyedArchiver archiveRootObject:self.sortedClips toFile:[self _saveFilePath]];
+		}
 	}
 	
 	return result;
@@ -461,6 +465,7 @@ static ClipsController *sharedInstance = nil;
 	[self willChangeValueForKey:@"clips"];
 	[self.clips removeAllObjects];
 	[self didChangeValueForKey:@"clips"];
+	[self _scheduleSaveAfterRemoval];
 }
 
 - (Clip *)clipAtIndex:(NSUInteger)index
@@ -492,6 +497,7 @@ static ClipsController *sharedInstance = nil;
 		[self willChangeValueForKey:@"clips"];
 		[self.clips removeObject:clip];
 		[self didChangeValueForKey:@"clips"];
+		[self _scheduleSaveAfterRemoval];
 	}
 	@catch (NSException *ex) {
 		return NO;
@@ -775,20 +781,12 @@ static ClipsController *sharedInstance = nil;
 		return result;
 	}
 		
-	ProcessSerialNumber psn;
-	GetFrontProcess(&psn);
-	NSDictionary *processInfo = (NSDictionary *)ProcessInformationCopyDictionary(&psn, kProcessDictionaryIncludeAllInformationMask);
-	
-	NSString *bundleIdentifier = [processInfo objectForKey:(NSString *)kCFBundleIdentifierKey];
+	NSString *bundleIdentifier = [[[NSWorkspace sharedWorkspace] frontmostApplication] bundleIdentifier];
 	if (bundleIdentifier && [self.excludeIdentifiers containsObject:bundleIdentifier]) {
 //		NSLog(@"processInfo: %@", processInfo);
 		result = YES;
 	}
 	
-	if (processInfo) {
-		CFRelease(processInfo);
-	}
-		
 	return result;
 }
 
@@ -845,6 +843,23 @@ static ClipsController *sharedInstance = nil;
 	[NSThread detachNewThreadSelector:@selector( _fireSaveClips )
 							 toTarget:self
 						   withObject:nil];
+}
+
+/*
+ Removed clips shouldn't linger on disk until the next autosave. This waits for
+ the default run loop mode, so several deletions in one open menu save once.
+ */
+- (void)_scheduleSaveAfterRemoval
+{
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector( _saveAfterRemoval ) object:nil];
+	[self performSelector:@selector( _saveAfterRemoval ) withObject:nil afterDelay:0];
+}
+
+- (void)_saveAfterRemoval
+{
+	if (![self saveClips]) {
+		NSLog(@"Could not save the clipboard history after removing clips");
+	}
 }
 
 - (void)_fireSaveClips

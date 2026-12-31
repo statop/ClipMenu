@@ -94,6 +94,13 @@ NSString *transformKeyCode(NSInteger keyCode)
 
 BOOL postCommandV()
 {	
+	/* Without Accessibility permission macOS silently drops the key events below */
+	NSDictionary *options = [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES]
+														forKey:(id)kAXTrustedCheckOptionPrompt];
+	if (!AXIsProcessTrustedWithOptions((CFDictionaryRef)options)) {
+		return NO;
+	}
+	
 	CGEventSourceRef sourceRef = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
 	if (!sourceRef) {
 		NSLog(@"No event source");

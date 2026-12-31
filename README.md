@@ -22,6 +22,12 @@ Target environments
 * Xcode 3.2
 * Manual reference counting
 
+Building for Apple silicon
+--------------------------
+`script/build-arm64.sh` builds `build/ClipMenu.app` for macOS 13 or later. It needs only the Command Line Tools and Python 3, not Xcode or the libraries below: `Compat` has small replacements for ShortcutRecorder, BWToolkit and Sparkle (automatic updates are disabled).
+
+To delete a clip, click the X on its row in the menu, or highlight it and press Command-Delete. It is also removed from the history file when the menu closes.
+
 Dependencies
 ------------
 The source code is dependent on some libraries. You have to download and install them if you want to compile, run, or test the source code.

@@ -16,6 +16,8 @@
 #import "SnippetEditorController.h"
 #import "PrefsWindowController.h"
 #import "NSString+NaoAdditions.h"
+#import "ClipMenuItemView.h"
+#import "MenuToolTip.h"
 
 
 //#define INLINE_CLIPS_DISPLAY_NUMBER 10
@@ -179,7 +181,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 
 #pragma mark -
 
-@interface MenuController ()
+@interface MenuController () <ClipMenuItemViewDelegate>
 - (void)_buildClipMenu;
 - (void)_addClipsToMenu:(NSMenu *)aMenu;
 - (void)_addSnippetsToMenu:(NSMenu *)aMenu atPosition:(CMPositionOfSnippets)positionOfSnippets;
@@ -192,8 +194,6 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 - (NSMenuItem *)_makeMenuItemWithTitle:(NSString *)itemName action:(SEL)anAction;
 //- (NSMenuItem *)_makeSortMenuItem;
 
-- (NSEvent *)_makeEventFromCurrentEvent:(NSEvent *)currentEvent mousePoint:(NSPoint)mousePoint windowNumber:(NSInteger)windowNumber;
-- (NSEvent *)_makeEventForActionFromCurrentEvent:(NSEvent *)currentEvent mousePoint:(NSPoint)mousePoint windowNumber:(NSInteger)windowNumber;
 - (NSMenu *)_makeHistoryMenu;
 - (NSMenu *)_makeSnippetsMenu;
 - (NSMenu *)_makeActionMenu;
@@ -216,6 +216,10 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 - (void)_resetMenuIconSize;
 - (void)_resetIconCaches;
 - (void)_unhighlightMenuItem;
+- (void)_selectClipMenuItem:(NSMenuItem *)item;
+- (NSString *)_keyEquivalentForClipAtIndex:(NSUInteger)index;
+- (void)_addKeyEquivalentItemsToMenu:(NSMenu *)aMenu forNumberOfClips:(NSUInteger)numberOfClips;
+- (void)_clipWasRemovedAtIndex:(NSInteger)index fromMenu:(NSMenu *)menu;
 
 - (void)_handlePreferencePanelWillClose:(NSNotification *)aNotification;
 - (void)_handleSnippetEditorWillClose:(NSNotification *)aNotification;
@@ -228,7 +232,6 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 @implementation MenuController
 
 @synthesize clipMenu;
-@synthesize dummyWindow;
 @synthesize statusItem;
 @synthesize shortVersion;
 @synthesize iconForStringPboardType;
@@ -276,13 +279,9 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	if (self) {
 		[self setShortVersion:[[[NSBundle mainBundle] infoDictionary]							   objectForKey:@"CFBundleShortVersionString"]];
 		
-		[self _buildClipMenu];		// need to edit snippet. should be improved.
+		toolTip = [[MenuToolTip alloc] init];
 		
-		dummyWindow = [[NSWindow alloc] initWithContentRect:NSZeroRect
-												  styleMask:NSBorderlessWindowMask
-													backing:NSBackingStoreBuffered
-													  defer:YES];
-		[dummyWindow setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces];
+		[self _buildClipMenu];		// need to edit snippet. should be improved.
 		
 		NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
 		
@@ -329,7 +328,6 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	
 	
 	[clipMenu release], clipMenu = nil;
-	[dummyWindow release], dummyWindow = nil;
 
 	if (statusItem) {
 		[[NSStatusBar systemStatusBar] removeStatusItem:statusItem];
@@ -352,6 +350,8 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	[snippetIcon release], snippetIcon = nil;
 	
 	[highlightedMenuItem release], highlightedMenuItem = nil;
+	[toolTip release], toolTip = nil;
+	[selectionEvent release], selectionEvent = nil;
 	
 	[super dealloc];
 }
@@ -392,8 +392,28 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 //	[[NSNotificationCenter defaultCenter] postNotificationName:CMClipMenuWillPopUpNotification object:nil];
 //}
 
+- (void)menuWillOpen:(NSMenu *)menu
+{
+	if ([menu supermenu] == nil) {
+		openMenu = menu;
+	}
+}
+
 - (void)menu:(NSMenu *)menu willHighlightItem:(NSMenuItem *)item
 {
+	[toolTip scheduleForMenuItem:(openMenu ? item : nil)];
+	
+	for (NSMenuItem *each in [menu itemArray]) {
+		ClipMenuItemView *view = (ClipMenuItemView *)[each view];
+		if (view && [view highlighted] != (each == item)) {
+			[view setHighlighted:(each == item)];
+		}
+	}
+	
+	if ([menu supermenu]) {
+		return;		// keep the parent's folder icon open
+	}
+	
 	if (highlightedMenuItem && ![item isEqualTo:highlightedMenuItem]) {
 		[self _unhighlightMenuItem];
 	}
@@ -410,13 +430,106 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 
 - (void)menuDidClose:(NSMenu *)menu
 {
+	[toolTip hide];
+	
+	for (NSMenuItem *each in [menu itemArray]) {
+		[(ClipMenuItemView *)[each view] setHighlighted:NO];
+	}
+	
+	if ([menu supermenu]) {
+		return;
+	}
+	
+	openMenu = nil;
+	if (needsMenuUpdate) {
+		/* The chosen item's action is sent after this, so don't replace the menu yet */
+		needsMenuUpdate = NO;
+		[self performSelector:@selector( updateStatusMenu ) withObject:nil afterDelay:0];
+	}
+	
 	if (highlightedMenuItem) {
 		[self _unhighlightMenuItem];
 	}
 }
 
+#pragma mark - ClipMenuItemView -
+
+- (void)clipMenuItemView:(ClipMenuItemView *)view didSelectWithEvent:(NSEvent *)event
+{
+	NSMenuItem *item = [view enclosingMenuItem];
+	[toolTip hide];
+	[openMenu cancelTrackingWithoutAnimation];
+	
+	/* Runs once the menu has closed, because the action may open another menu */
+	[selectionEvent release];
+	selectionEvent = [event retain];
+	[self performSelector:@selector( _selectClipMenuItem: )
+			   withObject:item
+			   afterDelay:0
+				  inModes:[NSArray arrayWithObject:NSDefaultRunLoopMode]];
+}
+
+- (void)_selectClipMenuItem:(NSMenuItem *)item
+{
+	[NSApp sendAction:[item action] to:[item target] from:item];
+	[selectionEvent release], selectionEvent = nil;
+}
+
+- (void)clipMenuItemViewDidClickDelete:(ClipMenuItemView *)view
+{
+	NSMenuItem *item = [[[view enclosingMenuItem] retain] autorelease];
+	[[view retain] autorelease];
+	NSMenu *menu = [item menu];
+	NSMenu *rootMenu = menu;
+	while ([rootMenu supermenu]) {
+		rootMenu = [rootMenu supermenu];
+	}
+	NSInteger tag = [item tag];
+	
+	[toolTip hide];
+	if (![[ClipsController sharedInstance] removeClipAtIndex:tag]) {
+		return;
+	}
+	
+	/* The menu stays open, so make it match the shorter history */
+	[menu removeItem:item];
+	[self _clipWasRemovedAtIndex:tag fromMenu:rootMenu];
+	
+	if ([menu numberOfItems] == 0 && [menu supermenu]) {
+		NSMenu *supermenu = [menu supermenu];
+		NSInteger index = [supermenu indexOfItemWithSubmenu:menu];
+		if (highlightedMenuItem == [supermenu itemAtIndex:index]) {
+			[self setHighlightedMenuItem:nil];
+		}
+		[supermenu removeItemAtIndex:index];
+	}
+}
+
+/* Clip items' tags are positions in the history */
+- (void)_clipWasRemovedAtIndex:(NSInteger)index fromMenu:(NSMenu *)menu
+{
+	for (NSMenuItem *item in [menu itemArray]) {
+		if ([item hasSubmenu]) {
+			[self _clipWasRemovedAtIndex:index fromMenu:[item submenu]];
+		}
+		else if ([item action] == @selector( selectMenuItem: )) {
+			if ([item tag] == index) {
+				[menu removeItem:item];		// its hidden key equivalent
+			}
+			else if ([item tag] > index) {
+				[item setTag:[item tag] - 1];
+			}
+		}
+	}
+}
+
 #pragma mark -
 #pragma mark Public
+
+- (NSEvent *)selectionEvent
+{
+	return selectionEvent;
+}
 
 - (void)createStatusItem
 {
@@ -432,6 +545,11 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 {
 //	NSLog(@"updateStatusMenu: %@", statusItem);
 	
+	if (openMenu) {
+		needsMenuUpdate = YES;
+		return;
+	}
+	
 	if (statusItem) {		
 //		[self _resetMenuIconSize];		// XXX Need to modify?
 		
@@ -442,57 +560,25 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 
 - (void)popUpMenuForType:(CMPopUpMenuType)type
 {
-	NSEvent *currentEvent = [NSApp currentEvent];
-	NSPoint locationInWindow = [currentEvent locationInWindow];
-	NSPoint mouseLocation;		// for Actions
-	NSPoint mousePoint;
-	NSEvent *newEvent;
-	
-//	NSLog(@"currentEvent: %@", currentEvent);
-//	NSLog(@"origin: %@", NSStringFromPoint([currentEvent locationInWindow]));
-	
-	[dummyWindow makeKeyAndOrderFront:self];
-	[dummyWindow setFrameOrigin:locationInWindow];
-	NSInteger windowNumber = [dummyWindow windowNumber];
-		
-//	NSLog(@"popUpClipMenu: %@", NSStringFromPoint(mousePoint));
-	
 	NSMenu *menu;
 	
 	switch (type) {
 		case CMPopUpMenuTypeMain:
-			mousePoint = [dummyWindow convertScreenToBase:locationInWindow];	
-			newEvent = [self _makeEventFromCurrentEvent:currentEvent
-											 mousePoint:mousePoint
-										   windowNumber:windowNumber];
 			[self _buildClipMenu];
 			menu = clipMenu;
 			break;
 		case CMPopUpMenuTypeHistory:
-			mousePoint = [dummyWindow convertScreenToBase:locationInWindow];	
-			newEvent = [self _makeEventFromCurrentEvent:currentEvent
-											 mousePoint:mousePoint
-										   windowNumber:windowNumber];
 			menu = [self _makeHistoryMenu];
 			break;			
 		case CMPopUpMenuTypeSnippets:
-			mousePoint = [dummyWindow convertScreenToBase:locationInWindow];	
-			newEvent = [self _makeEventFromCurrentEvent:currentEvent
-											 mousePoint:mousePoint
-										   windowNumber:windowNumber];
 			menu = [self _makeSnippetsMenu];
 			break;
 		case CMPopUpMenuTypeActions:
-			mouseLocation = [NSEvent mouseLocation];
-			mousePoint = [dummyWindow convertScreenToBase:mouseLocation];
-			newEvent = [self _makeEventForActionFromCurrentEvent:currentEvent
-													  mousePoint:mousePoint
-													windowNumber:windowNumber];
 			menu = [self _makeActionMenu];
 			break;
 		default:
 			NSAssert(NO, @"Unknown pop up menu type");
-			break;
+			return;
 	}
 	
 //	/* Highlight the first menu item */
@@ -503,8 +589,8 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 //		NSLog(@"hilighted: %@", [menu highlightedItem]);
 //	}
 	
-	[NSMenu popUpContextMenu:menu withEvent:newEvent forView:nil];
-	[dummyWindow orderOut:self];
+	[[menu retain] autorelease];	// clipMenu may be rebuilt while it is open
+	[menu popUpMenuPositioningItem:nil atLocation:[NSEvent mouseLocation] inView:nil];
 }
 
 #pragma mark -
@@ -648,6 +734,8 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 			break;
 		}
 	}
+	
+	[self _addKeyEquivalentItemsToMenu:aMenu forNumberOfClips:i];
 }
 
 - (void)_addSnippetsToMenu:(NSMenu *)aMenu atPosition:(CMPositionOfSnippets)positionOfSnippets
@@ -747,6 +835,36 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	return titleString;
 }
 
+- (NSString *)_keyEquivalentForClipAtIndex:(NSUInteger)index
+{
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if (![defaults boolForKey:CMPrefAddNumericKeyEquivalentsKey] || index >= kMaxKeyEquivalents) {
+		return kEmptyString;
+	}
+	
+	BOOL isStartFromZero = [defaults boolForKey:CMPrefMenuItemsTitleStartWithZeroKey];
+	NSUInteger number = (isStartFromZero) ? index : (index + 1) % kMaxKeyEquivalents;
+	return [NSString stringWithFormat:@"%lu", (unsigned long)number];
+}
+
+/* Key equivalents don't work on items that have a view, so hidden items carry them */
+- (void)_addKeyEquivalentItemsToMenu:(NSMenu *)aMenu forNumberOfClips:(NSUInteger)numberOfClips
+{
+	for (NSUInteger i = 0; i < MIN(numberOfClips, (NSUInteger)kMaxKeyEquivalents); i++) {
+		NSString *keyEquivalent = [self _keyEquivalentForClipAtIndex:i];
+		if ([keyEquivalent length] == 0) {
+			return;
+		}
+		NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:kEmptyString
+													   action:@selector( selectMenuItem: )
+												keyEquivalent:keyEquivalent] autorelease];
+		[item setTag:i];
+		[item setHidden:YES];
+		[item setAllowsKeyEquivalentWhenHidden:YES];
+		[aMenu addItem:item];
+	}
+}
+
 - (NSMenuItem *)_makeMenuItemForClip:(Clip *)clip withCount:(NSUInteger)count andListNumber:(NSUInteger)listNumber
 {	
 	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -754,20 +872,8 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	BOOL isShowToolTip = [defaults boolForKey:CMPrefShowToolTipOnMenuItemKey];
 	BOOL isShowIcon = [defaults boolForKey:CMPrefShowIconInTheMenuKey];
 	BOOL isShowImage = [defaults boolForKey:CMPrefShowImageInTheMenuKey];
-	BOOL addNumericKeyEquivalents = [defaults boolForKey:CMPrefAddNumericKeyEquivalentsKey];
 	
-	NSString *keyEquivalent = kEmptyString;
-	
-	if (addNumericKeyEquivalents && (count <= kMaxKeyEquivalents)) {
-		BOOL isStartFromZero = [defaults boolForKey:CMPrefMenuItemsTitleStartWithZeroKey];
-		
-		NSUInteger shortCutNumber = (isStartFromZero) ? count : count + 1;
-		if (shortCutNumber == kMaxKeyEquivalents) {
-			shortCutNumber = 0;
-		}
-		
-		keyEquivalent = [NSString stringWithFormat:@"%d", shortCutNumber];
-	}
+	NSString *keyEquivalent = [self _keyEquivalentForClipAtIndex:count];
 	
 	NSArray *pbTypes = [clip types];
 	NSString *primaryPboardType = [clip primaryPboardType];
@@ -789,7 +895,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	NSMenuItem *menuItem = [[[NSMenuItem allocWithZone:[NSMenu menuZone]]
 							 initWithTitle:titleWithMark
 							 action:@selector( selectMenuItem: )
-							 keyEquivalent:keyEquivalent] autorelease];
+							 keyEquivalent:kEmptyString] autorelease];
 	[menuItem setTag:count];
 	
 	/* Tool Tip */
@@ -798,7 +904,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 		NSUInteger toIndex = ([clipString length] < maxLengthOfToolTip) 
 		? [clipString length]
 		: maxLengthOfToolTip;
-		[menuItem setToolTip:[clipString substringToIndex:toIndex]];
+		[MenuToolTip setText:[clipString substringToIndex:toIndex] forMenuItem:menuItem];
 	}
 	
 	/* Change Menu Font Size */
@@ -845,6 +951,8 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 		[menuItem setImage:icon];
 	}
 	
+	[menuItem setView:[[[ClipMenuItemView alloc] initWithMenuItem:menuItem shortcut:keyEquivalent delegate:self] autorelease]];
+	
 	return menuItem;
 }
 
@@ -885,7 +993,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 							 keyEquivalent:keyEquivalent] autorelease];
 	[menuItem setRepresentedObject:snippet];
 	//	[menuItem setTag:count];
-	[menuItem setToolTip:[snippet valueForKey:kContent]];
+	[MenuToolTip setText:[snippet valueForKey:kContent] forMenuItem:menuItem];
 	
 	/* Change Menu Font Size */
 	NSAttributedString *attrString = makeAttributedTitle(titleWithMark);
@@ -926,6 +1034,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	//	NSLog(@"_makeSubmenu");
 	
 	NSMenu *submenu = [[NSMenu allocWithZone:[NSMenu menuZone]] init];
+	[submenu setDelegate:self];
 	NSMenuItem *submenuItem = [[[NSMenuItem allocWithZone:[NSMenu menuZone]] 
 								initWithTitle:title
 								action:NULL
@@ -1006,57 +1115,6 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 //}
 
 #pragma mark - Menu Pop Up -
-
-- (NSEvent *)_makeEventFromCurrentEvent:(NSEvent *)currentEvent mousePoint:(NSPoint)mousePoint windowNumber:(NSInteger)windowNumber
-{
-	return [NSEvent otherEventWithType:[currentEvent type]
-							  location:mousePoint
-						 modifierFlags:[currentEvent modifierFlags]
-							 timestamp:[currentEvent timestamp]
-						  windowNumber:windowNumber
-							   context:[currentEvent context]
-							   subtype:[currentEvent subtype]
-								 data1:[currentEvent data1]
-								 data2:[currentEvent data2]];
-}
-
-- (NSEvent *)_makeEventForActionFromCurrentEvent:(NSEvent *)currentEvent mousePoint:(NSPoint)mousePoint windowNumber:(NSInteger)windowNumber
-{
-	NSEvent *newEvent;
-	
-	switch ([currentEvent type]) {
-		case NSLeftMouseDown:
-		case NSLeftMouseUp:
-		case NSRightMouseDown:
-		case NSRightMouseUp:
-		case NSKeyDown:
-			/* default behavior */
-			newEvent = [NSEvent otherEventWithType:NSApplicationDefined
-										  location:mousePoint
-									 modifierFlags:0
-										 timestamp:0
-									  windowNumber:windowNumber
-										   context:nil
-										   subtype:0
-											 data1:0
-											 data2:0];
-			break;
-		default:			
-			/* not reach here? */			
-			newEvent = [NSEvent otherEventWithType:[currentEvent type]
-										  location:mousePoint
-									 modifierFlags:[currentEvent modifierFlags]
-										 timestamp:[currentEvent timestamp]
-									  windowNumber:windowNumber
-										   context:[currentEvent context]
-										   subtype:[currentEvent subtype]
-											 data1:[currentEvent data1]
-											 data2:[currentEvent data2]];
-			break;
-	}
-	
-	return newEvent;
-}
 
 - (NSMenu *)_makeHistoryMenu
 {
@@ -1141,7 +1199,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 				NSString *actionName = [action objectForKey:@"name"];
 				NSString *toolTipOfAction = nil;
 				if (toolTipOfAction = [toolTips objectForKey:actionName]) {
-					[actionMenuItem setToolTip:toolTipOfAction];
+					[MenuToolTip setText:toolTipOfAction forMenuItem:actionMenuItem];
 				}
 			}
 		}
@@ -1161,6 +1219,7 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 	}
 	else {
 		NSMenu *subMenu = [[[NSMenu allocWithZone:[NSMenu menuZone]] init] autorelease];
+		[subMenu setDelegate:self];
 		
 		for (ActionNode *childNode in [node children]) {
 			NSMenuItem *newActionMenuItem = nil;
@@ -1299,15 +1358,17 @@ NSAttributedString *makeAttributedTitle(NSString *title)
 		statusIconPressed = statusIcon;
 	}
 	
-	NSString *toolTipLabel = [NSString stringWithFormat:@"%@ %@", kApplicationName, self.shortVersion];
-	
 	NSStatusBar *statusBar = [NSStatusBar systemStatusBar];
 	
 	statusItem = [[statusBar statusItemWithLength:NSVariableStatusItemLength] retain];
+	/* Monochrome icons follow the menu bar's light or dark appearance */
+	BOOL isTemplate = ([statusMenuIconName rangeOfString:@"color"].location == NSNotFound
+					   && ![statusMenuIconName isEqualToString:@"StatusMenuIconBySuphiAksoy"]);
+	[statusIcon setTemplate:isTemplate];
+	[statusIconPressed setTemplate:isTemplate];
 	[statusItem setImage:statusIcon];
 	[statusItem setAlternateImage:statusIconPressed];
 	[statusItem setHighlightMode:YES];
-	[statusItem setToolTip:toolTipLabel];
 	
 	if (clipMenu) {
 		

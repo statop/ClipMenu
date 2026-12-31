@@ -181,9 +181,9 @@ BOOL sameBehaviors(id a, id b)
 	[self _prepareHotKeys];
 	
 	/* Pop up menus for modified click */
-	[NSThread detachNewThreadSelector:@selector( _prepareModifiersPopUpMenuItems )
-							 toTarget:self
-						   withObject:nil];
+	[self performSelectorOnMainThread:@selector( _prepareModifiersPopUpMenuItems )
+						   withObject:nil
+						waitUntilDone:NO];
 }
 
 - (void)windowDidLoad
@@ -542,9 +542,7 @@ BOOL sameBehaviors(id a, id b)
 		[self addView:shortcutPrefsView label:NSLocalizedString(@"Shortcuts", nil) image:image];
 	}
 	
-	if (image = [NSImage imageNamed:@"SparkleIcon"]) {
-		[self addView:updatesPrefsView label:NSLocalizedString(@"Updates", nil) image:image];
-	}
+	/* No Updates pane: Sparkle is stubbed out (see Compat/Sparkle) */
 	
 	[self setCrossFade:YES];
 	[self setShiftSlowsAnimation:NO];

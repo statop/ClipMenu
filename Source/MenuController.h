@@ -25,10 +25,11 @@ typedef enum {
 //extern NSString *const CMStatusMenuWillUpdateNotification;
 
 
+@class MenuToolTip;
+
 @interface MenuController : NSObject <NSMenuDelegate>
 {
 	NSMenu *clipMenu;
-	NSWindow *dummyWindow;
 	NSStatusItem *statusItem;
 	NSString *shortVersion;
 
@@ -52,9 +53,13 @@ typedef enum {
 	NSUInteger menuIconSize;
 	
 	NSMenuItem *highlightedMenuItem;
+	
+	MenuToolTip *toolTip;
+	NSMenu *openMenu;			// the top-level menu on screen, if any
+	BOOL needsMenuUpdate;		// clips changed while the menu was open
+	NSEvent *selectionEvent;
 }
 @property (nonatomic, retain) NSMenu *clipMenu;
-@property (nonatomic, retain) NSWindow *dummyWindow;
 @property (nonatomic, retain) NSStatusItem *statusItem;
 @property (nonatomic, copy) NSString *shortVersion;
 @property (nonatomic, retain) NSImage *iconForStringPboardType;
@@ -73,6 +78,9 @@ typedef enum {
 @property (nonatomic, retain) NSMenuItem *highlightedMenuItem;
 
 + (MenuController *)sharedInstance;
+
+/* The click that chose the current clip, whose modifier keys pick the action */
+- (NSEvent *)selectionEvent;
 
 - (void)createStatusItem;
 - (void)updateStatusMenu;

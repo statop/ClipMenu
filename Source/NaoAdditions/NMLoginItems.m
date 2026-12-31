@@ -41,125 +41,51 @@
 
 #import "NMLoginItems.h"
 
-#ifndef kLSSharedFileListLoginItemHidden		// defined on Mac OS X 10.6
-#define kLSSharedFileListLoginItemHidden CFSTR("com.apple.loginitem.HideOnLaunch")
-#endif
+#import <ServiceManagement/ServiceManagement.h>
+
+/* 
+ LSSharedFileList login items no longer work, and SMAppService can only register
+ the running app itself, so any other path is ignored.
+ */
+static SMAppService *serviceForPath(NSString *path)
+{
+	if (![path isEqualToString:[[NSBundle mainBundle] bundlePath]]) {
+		return nil;
+	}
+	return [SMAppService mainAppService];
+}
 
 @implementation NMLoginItems
 
 + (BOOL)pathInLoginItems:(NSString *)path
 {
-	if (!path) {
-		return NO;
-	}
-	
-	LSSharedFileListRef loginItemList = LSSharedFileListCreate(NULL,
-															   kLSSharedFileListSessionLoginItems,
-															   NULL);
-	if (!loginItemList) {
-		return NO;
-	}
-	
-	UInt32 snapshotSeed;
-	NSArray *loginItems = (NSArray *)LSSharedFileListCopySnapshot(loginItemList, &snapshotSeed);
-	if (!loginItems) {
-		return NO;
-	}
-	
-	NSURL *url = [NSURL fileURLWithPath:path];
-	BOOL found = NO;
-	
-	for (id item in loginItems) {
-		CFURLRef itemURL;
-		
-		if (LSSharedFileListItemResolve((LSSharedFileListItemRef)item, 0, &itemURL,	NULL) == noErr) {
-			if ([url isEqual:(NSURL *)itemURL]) {
-				found = YES;
-			}
-		}
-		
-		CFRelease(itemURL);
-		
-		if (found) {
-			break;
-		}
-	}
-	
-	[loginItems release], loginItems = nil;
-	CFRelease(loginItemList);
-	
-	return found;
+	return [serviceForPath(path) status] == SMAppServiceStatusEnabled;
 }
 
 + (void)addPathToLoginItems:(NSString *)path hide:(BOOL)hide
 {	
-	if (!path) {
+	SMAppService *service = serviceForPath(path);
+	if (service == nil || [service status] == SMAppServiceStatusEnabled) {
 		return;
 	}
 	
-	LSSharedFileListRef loginItemList = LSSharedFileListCreate(NULL,
-															   kLSSharedFileListSessionLoginItems,
-															   NULL);
-	if (!loginItemList) {
-		return;
+	NSError *error = nil;
+	if (![service registerAndReturnError:&error]) {
+		NSLog(@"Unable to add %@ to open at login (%@)", path, error);
 	}
-	
-	NSURL *url = [NSURL fileURLWithPath:path];
-	NSDictionary *propertiesToSet = [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:hide]
-																forKey:(id)kLSSharedFileListLoginItemHidden];
-	
-	LSSharedFileListItemRef item = LSSharedFileListInsertItemURL(loginItemList, 
-																 kLSSharedFileListItemLast, 
-																 NULL, 
-																 NULL, 
-																 (CFURLRef)url, 
-																 (CFDictionaryRef)propertiesToSet, 
-																 NULL);
-	if (item) {
-		CFRelease(item);
-	}
-	
-	CFRelease(loginItemList);
 }
 
 + (void)removePathFromLoginItems:(NSString *)path
 {
-	if (!path) {
+	SMAppService *service = serviceForPath(path);
+	if ([service status] != SMAppServiceStatusEnabled) {
 		return;
 	}
 	
-	LSSharedFileListRef loginItemList = LSSharedFileListCreate(NULL,
-															   kLSSharedFileListSessionLoginItems,
-															   NULL);
-	if (!loginItemList) {
-		return;
+	NSError *error = nil;
+	if (![service unregisterAndReturnError:&error]) {
+		NSLog(@"Unable to remove %@ from open at login (%@)", path, error);
 	}
-	
-	UInt32 snapshotSeed;
-	NSArray *loginItems = (NSArray *)LSSharedFileListCopySnapshot(loginItemList, &snapshotSeed);
-	if (!loginItems) {
-		return;
-	}
-	
-	NSURL *url = [NSURL fileURLWithPath:path];
-	
-	for (id item in loginItems) {
-		CFURLRef itemURL;
-		
-		if (LSSharedFileListItemResolve((LSSharedFileListItemRef)item, 0, &itemURL,	NULL) == noErr) {
-			if ([url isEqual:(NSURL *)itemURL]) {
-				OSStatus status = LSSharedFileListItemRemove(loginItemList, (LSSharedFileListItemRef)item);
-				if (status) {
-					NSLog(@"Unable to remove %@ from open at login (%d)", itemURL, status);
-				}
-			}
-		}
-		
-		CFRelease(itemURL);
-	}
-	
-	[loginItems release], loginItems = nil;
-	CFRelease(loginItemList);
 }
 
 @end

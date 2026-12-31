@@ -295,29 +295,10 @@ NSDictionary *_storeTypesDictionary()
 	
 //	NSTimeInterval start = [NSDate timeIntervalSinceReferenceDate];
 	
-	NSOperationQueue *queue = [[NSOperationQueue alloc] init];
-	NSOperation *operation;
-	
-	/* load clips */
-	operation = [[NSInvocationOperation alloc] initWithTarget:[ClipsController sharedInstance]
-													 selector:@selector( loadClips )
-													   object:nil];
-	[queue addOperation:operation];
-	[operation release], operation = nil;
-	
-	/* load actions */
-	operation = [[NSInvocationOperation alloc] initWithTarget:[ActionController sharedInstance]
-													 selector:@selector( loadActions )
-													   object:nil];
-	[queue addOperation:operation];
-	[operation release], operation = nil;
-	
-	/* register hot-keys */
-	operation = [[NSInvocationOperation alloc] initWithTarget:self
-													 selector:@selector( _registerHotKeys )
-													   object:nil];
-	[queue addOperation:operation];
-	[operation release], operation = nil;	
+	/* These update the status item and Carbon hot keys, which must happen on the main thread */
+	[[ClipsController sharedInstance] loadClips];
+	[[ActionController sharedInstance] loadActions];
+	[self _registerHotKeys];
 	
 	/* ask to register as login item */
 	if (([defaults boolForKey:CMPrefLoginItemKey] == NO) &&
@@ -337,10 +318,6 @@ NSDictionary *_storeTypesDictionary()
 			   forKeyPath:CMEnableAutomaticCheckPreReleaseKey
 				  options:NSKeyValueObservingOptionNew
 				  context:nil];
-	
-	/* Finish all operations */
-	[queue waitUntilAllOperationsAreFinished];
-	[queue release], queue = nil;
 	
 //	NSTimeInterval end = [NSDate timeIntervalSinceReferenceDate];
 //	NSLog(@"result: %f", (end - start));
@@ -675,7 +652,10 @@ NSDictionary *_storeTypesDictionary()
 		return NO;
 	}
 	
-	NSEvent *currentEvent = [NSApp currentEvent];
+	NSEvent *currentEvent = [[MenuController sharedInstance] selectionEvent];
+	if (currentEvent == nil) {
+		currentEvent = [NSApp currentEvent];
+	}
 	id behavior;			// NSString or NSDictionary
 	BOOL success = NO;
 	
